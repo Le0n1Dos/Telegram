@@ -4976,7 +4976,31 @@ public class NotificationsController extends BaseController implements Notificat
                     FileLog.w("show dialog notification with id " + id + " " + dialogId +  " user=" + user + " chat=" + chat);
                 }
                 try {
-                    notificationManager.notify(id, notification.build());
+                    Notification diagnosticNotification = notification.build();
+                    if (BuildVars.LOGS_ENABLED) {
+                        String diagnosticChannelId = Build.VERSION.SDK_INT >= 26 ? diagnosticNotification.getChannelId() : "legacy";
+                        String diagnosticChannelState = "n/a";
+                        if (Build.VERSION.SDK_INT >= 26 && diagnosticChannelId != null) {
+                            NotificationChannel diagnosticChannel = systemNotificationManager.getNotificationChannel(diagnosticChannelId);
+                            if (diagnosticChannel != null) {
+                                diagnosticChannelState = "importance=" + diagnosticChannel.getImportance()
+                                        + ",sound=" + (diagnosticChannel.getSound() != null)
+                                        + ",vibrate=" + diagnosticChannel.shouldVibrate();
+                            } else {
+                                diagnosticChannelState = "missing";
+                            }
+                        }
+                        FileLog.d("DIAG_NOTIFY child manufacturer=" + Build.MANUFACTURER
+                                + " model=" + Build.MODEL
+                                + " sdk=" + Build.VERSION.SDK_INT
+                                + " channel=" + diagnosticChannelId
+                                + " channelState={" + diagnosticChannelState + "}"
+                                + " groupAlertBehavior=" + (Build.VERSION.SDK_INT >= 26 ? diagnosticNotification.getGroupAlertBehavior() : -1)
+                                + " onlyAlertOnce=" + ((diagnosticNotification.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0)
+                                + " groupSummary=" + ((diagnosticNotification.flags & Notification.FLAG_GROUP_SUMMARY) != 0)
+                                + " hasSound=" + (diagnosticNotification.sound != null));
+                    }
+                    notificationManager.notify(id, diagnosticNotification);
                 } catch (SecurityException e) {
                     FileLog.e(e);
                     resetNotificationSound(notification, dialogId, lastTopicId, chatName, vibrationPattern, ledColor, sound, importance, isDefault, isInApp, isSilent, chatType);
@@ -5785,6 +5809,31 @@ public class NotificationsController extends BaseController implements Notificat
                 FileLog.d("show summary with id " + notificationId);
             }
             try {
+                if (BuildVars.LOGS_ENABLED) {
+                    String diagnosticChannelId = Build.VERSION.SDK_INT >= 26 ? mainNotification.getChannelId() : "legacy";
+                    String diagnosticChannelState = "n/a";
+                    if (Build.VERSION.SDK_INT >= 26 && diagnosticChannelId != null) {
+                        NotificationChannel diagnosticChannel = systemNotificationManager.getNotificationChannel(diagnosticChannelId);
+                        if (diagnosticChannel != null) {
+                            diagnosticChannelState = "importance=" + diagnosticChannel.getImportance()
+                                    + ",sound=" + (diagnosticChannel.getSound() != null)
+                                    + ",vibrate=" + diagnosticChannel.shouldVibrate();
+                        } else {
+                            diagnosticChannelState = "missing";
+                        }
+                    }
+                    FileLog.d("DIAG_NOTIFY summary manufacturer=" + Build.MANUFACTURER
+                            + " model=" + Build.MODEL
+                            + " sdk=" + Build.VERSION.SDK_INT
+                            + " channel=" + diagnosticChannelId
+                            + " channelState={" + diagnosticChannelState + "}"
+                            + " groupAlertBehavior=" + (Build.VERSION.SDK_INT >= 26 ? mainNotification.getGroupAlertBehavior() : -1)
+                            + " onlyAlertOnce=" + ((mainNotification.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0)
+                            + " groupSummary=" + ((mainNotification.flags & Notification.FLAG_GROUP_SUMMARY) != 0)
+                            + " hasSound=" + (mainNotification.sound != null)
+                            + " childCount=" + holders.size()
+                            + " multiChatSummary=" + useSummaryNotification);
+                }
                 notificationManager.notify(notificationId, mainNotification);
             } catch (SecurityException e) {
                 FileLog.e(e);
