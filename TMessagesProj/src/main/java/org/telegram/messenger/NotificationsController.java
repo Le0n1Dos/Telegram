@@ -46,6 +46,7 @@ import android.os.Build;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.service.notification.StatusBarNotification;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.Pair;
@@ -105,6 +106,8 @@ public class NotificationsController extends BaseController implements Notificat
 
     public static final String EXTRA_VOICE_REPLY = "extra_voice_reply";
     public static String OTHER_NOTIFICATIONS_CHANNEL = null;
+    // ColorOS 16+ has a heads-up incompatibility with grouped notifications.
+    private static final boolean IS_COLOROS = isColorOS16OrNewer();
 
     private static final DispatchQueue2 notificationsQueue = new DispatchQueue2("notificationsQueue");
     private final ArrayList<MessageObject> pushMessages = new ArrayList<>();
@@ -4668,6 +4671,7 @@ public class NotificationsController extends BaseController implements Notificat
                     .setContentIntent(contentIntent)
                     .setGroup(notificationGroup)
                     .setGroupSummary(true)
+                    .setGroupAlertBehavior(Build.VERSION.SDK_INT >= 26 && IS_COLOROS ? NotificationCompat.GROUP_ALERT_CHILDREN : NotificationCompat.GROUP_ALERT_ALL)
                     .setShowWhen(true)
                     .setWhen(((long) lastMessageObject.messageOwner.date) * 1000)
                     .setColor(0xff11acfa);
@@ -4836,7 +4840,7 @@ public class NotificationsController extends BaseController implements Notificat
                     mBuilder.addAction(R.drawable.ic_ab_reply, LocaleController.getString(R.string.Reply), PendingIntent.getBroadcast(ApplicationLoader.applicationContext, 2, replyIntent, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
                 }
             }
-            showExtraNotifications(mBuilder, detailText, dialog_id, topicId, chatName, vibrationPattern, ledColor, sound, configImportance, isDefault, isInApp, notifyDisabled, chatType);
+            showExtraNotifications(mBuilder, detailText, dialog_id, topicId, chatName, vibrationPattern, ledColor, sound, configImportance, isDefault, isInApp, notifyDisabled, chatType, notifyAboutLast);
             scheduleNotificationRepeat();
         } catch (Exception e) {
             FileLog.e(e);
@@ -4845,6 +4849,16 @@ public class NotificationsController extends BaseController implements Notificat
 
     private boolean isSilentMessage(MessageObject messageObject) {
         return messageObject.messageOwner.silent || messageObject.isReactionPush;
+    }
+
+    private static boolean isColorOS16OrNewer() {
+        String version = AndroidUtilities.getSystemProperty("ro.build.version.oplusrom");
+        if (TextUtils.isEmpty(version)) return false;
+        try {
+            return Integer.parseInt(version.replaceAll("^\\D*(\\d+).*$", "$1")) >= 16;
+        } catch (NumberFormatException e) {
+            return true;
+        }
     }
 
     @SuppressLint("NewApi")
@@ -4902,13 +4916,28 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     @SuppressLint("InlinedApi")
-    private void showExtraNotifications(NotificationCompat.Builder notificationBuilder, String summary, long lastDialogId, long lastTopicId, String chatName, long[] vibrationPattern, int ledColor, Uri sound, int importance, boolean isDefault, boolean isInApp, boolean isSilent, int chatType) {
+    private void showExtraNotifications(NotificationCompat.Builder notificationBuilder, String summary, long lastDialogId, long lastTopicId, String chatName, long[] vibrationPattern, int ledColor, Uri sound, int importance, boolean isDefault, boolean isInApp, boolean isSilent, int chatType, boolean notifyAboutLast) {
         FileLog.d("showExtraNotifications pushMessages.size()=" + pushMessages.size());
+        String mainChannelId = null;
         if (Build.VERSION.SDK_INT >= 26) {
-            notificationBuilder.setChannelId(validateChannelId(lastDialogId, lastTopicId, chatName, vibrationPattern, ledColor, sound, importance, isDefault, isInApp, isSilent, chatType));
+            mainChannelId = validateChannelId(lastDialogId, lastTopicId, chatName, vibrationPattern, ledColor, sound, importance, isDefault, isInApp, isSilent, chatType);
+            notificationBuilder.setChannelId(mainChannelId);
         }
         notificationBuilder.setOnlyAlertOnce(isSilent);
         Notification mainNotification = notificationBuilder.build();
+        String summaryChannelId = null;
+        int summaryChannelImportance = -1;
+        ArrayList<Integer> fallbackChannelHolders = new ArrayList<>();
+        SparseArray<String> activeChannels = new SparseArray<>();
+        if (Build.VERSION.SDK_INT >= 26 && IS_COLOROS) {
+            try {
+                for (StatusBarNotification active : systemNotificationManager.getActiveNotifications()) {
+                    activeChannels.put(active.getId(), active.getNotification().getChannelId());
+                }
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+        }
         if (Build.VERSION.SDK_INT <= 19) {
             notificationManager.notify(notificationId, mainNotification);
             if (BuildVars.LOGS_ENABLED) {
@@ -5720,9 +5749,15 @@ public class NotificationsController extends BaseController implements Notificat
                 FileLog.e(e);
             }
 
+            final boolean isNewMessageDialog = notifyAboutLast && dialogId == lastDialogId && topicId == lastTopicId;
             if (useSummaryNotification) {
                 builder.setGroup(notificationGroup);
-                builder.setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY);
+                if (Build.VERSION.SDK_INT >= 26) {
+                    builder.setGroupAlertBehavior(IS_COLOROS && isNewMessageDialog ? NotificationCompat.GROUP_ALERT_CHILDREN : NotificationCompat.GROUP_ALERT_SUMMARY);
+                    builder.setOnlyAlertOnce(!isNewMessageDialog);
+                } else {
+                    builder.setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_SUMMARY);
+                }
             }
 
             TL_keyboard.KeyboardInlineButton copybutton = null;
@@ -5797,7 +5832,26 @@ public class NotificationsController extends BaseController implements Notificat
             }
 
             if (Build.VERSION.SDK_INT >= 26) {
-                setNotificationChannel(mainNotification, builder, useSummaryNotification);
+                if (IS_COLOROS) {
+                    String childChannelId = mainChannelId;
+                    if (useSummaryNotification && !isNewMessageDialog) {
+                        String activeChannelId = activeChannels.get(internalId);
+                        if (activeChannelId != null && !activeChannelId.equals(OTHER_NOTIFICATIONS_CHANNEL) && systemNotificationManager.getNotificationChannel(activeChannelId) != null) {
+                            childChannelId = activeChannelId;
+                        } else {
+                            fallbackChannelHolders.add(holders.size());
+                        }
+                    }
+                    builder.setChannelId(childChannelId);
+                    NotificationChannel childChannel = childChannelId != null ? systemNotificationManager.getNotificationChannel(childChannelId) : null;
+                    int childImportance = childChannel != null ? childChannel.getImportance() : 0;
+                    if (childImportance > summaryChannelImportance) {
+                        summaryChannelImportance = childImportance;
+                        summaryChannelId = childChannelId;
+                    }
+                } else {
+                    setNotificationChannel(mainNotification, builder, useSummaryNotification);
+                }
             }
             FileLog.d("showExtraNotifications: holders.add " + dialogId);
             holders.add(new NotificationHolder(internalId, dialogId, dialogKey.story, topicId, name, user, chat, builder));
@@ -5805,6 +5859,13 @@ public class NotificationsController extends BaseController implements Notificat
         }
 
         if (useSummaryNotification) {
+            if (Build.VERSION.SDK_INT >= 26 && IS_COLOROS && summaryChannelId != null && !summaryChannelId.equals(mainChannelId)) {
+                notificationBuilder.setChannelId(summaryChannelId);
+                mainNotification = notificationBuilder.build();
+                for (int i = 0; i < fallbackChannelHolders.size(); i++) {
+                    holders.get(fallbackChannelHolders.get(i)).notification.setChannelId(summaryChannelId);
+                }
+            }
             if (BuildVars.LOGS_ENABLED) {
                 FileLog.d("show summary with id " + notificationId);
             }
